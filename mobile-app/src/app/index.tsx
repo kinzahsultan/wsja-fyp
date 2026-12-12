@@ -1,7 +1,14 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { createUserWithEmailAndPassword } from 'firebase/auth';
+import { FirebaseError } from 'firebase/app';
+import {
+  createUserWithEmailAndPassword,
+  updateProfile,
+} from 'firebase/auth';
+import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   StyleSheet,
   Text,
@@ -9,7 +16,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { auth } from '../firebase';
+import { auth, db } from '../firebase';
 
 function PasswordInput({
   value,
@@ -32,8 +39,16 @@ function PasswordInput({
         value={value}
         onChangeText={onChangeText}
       />
-      <TouchableOpacity onPress={() => setVisible(!visible)}>
-        <Text style={styles.toggleText}>{visible ? 'Hide' : 'Show'}</Text>
+
+      <TouchableOpacity
+        onPress={() => setVisible(!visible)}
+        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+      >
+        <Ionicons
+          name={visible ? 'eye-outline' : 'eye-off-outline'}
+          size={20}
+          color="#555555"
+        />
       </TouchableOpacity>
     </View>
   );
@@ -41,28 +56,85 @@ function PasswordInput({
 
 export default function Register() {
   const router = useRouter();
+
+  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
+  const [loading, setLoading] = useState(false);
 
   const handleRegister = async () => {
-    if (!email || !password || !confirm) {
+    if (!name.trim() || !email.trim() || !password || !confirm) {
       Alert.alert('Error', 'Please fill all fields');
       return;
     }
+
+    const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    if (!emailPattern.test(email.trim())) {
+      Alert.alert('Error', 'Please enter a valid email address');
+      return;
+    }
+
     if (password !== confirm) {
       Alert.alert('Error', 'Passwords do not match');
       return;
     }
+
     if (password.length < 6) {
       Alert.alert('Error', 'Password must be at least 6 characters');
       return;
     }
+
+    setLoading(true);
+
     try {
-      await createUserWithEmailAndPassword(auth, email.trim(), password);
+      const userCredential = await createUserWithEmailAndPassword(
+        auth,
+        email.trim(),
+        password
+      );
+
+      await updateProfile(userCredential.user, {
+        displayName: name.trim(),
+      });
+
+      await setDoc(doc(db, 'users', userCredential.user.uid), {
+        uid: userCredential.user.uid,
+        fullName: name.trim(),
+        email: email.trim().toLowerCase(),
+        phoneNumber: '',
+        verificationStatus: 'Pending',
+        permissions: {
+          location: false,
+          notifications: false,
+        },
+        createdAt: serverTimestamp(),
+      });
+
+      Alert.alert('Success', 'Account created successfully!');
       router.replace('/home');
-    } catch (e: any) {
-      Alert.alert('Registration failed', e.message);
+    } catch (error) {
+      if (error instanceof FirebaseError) {
+        if (error.code === 'auth/email-already-in-use') {
+          Alert.alert(
+            'Registration Failed',
+            'This email is already registered. Please login.'
+          );
+        } else if (error.code === 'auth/weak-password') {
+          Alert.alert('Error', 'Please choose a stronger password');
+        } else if (error.code === 'auth/invalid-email') {
+          Alert.alert('Error', 'Invalid email address');
+        } else if (error.code === 'auth/network-request-failed') {
+          Alert.alert('Error', 'Please check your internet connection');
+        } else {
+          Alert.alert('Registration Failed', error.message);
+        }
+      } else {
+        Alert.alert('Error', 'Something went wrong');
+      }
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -70,9 +142,19 @@ export default function Register() {
     <View style={styles.container}>
       <Text style={styles.title}>Create Account</Text>
 
+      <Text style={styles.subtitle}>Women Smart Journey Assistant</Text>
+
       <TextInput
         style={styles.input}
-        placeholder="Email"
+        placeholder="Full Name"
+        autoCapitalize="words"
+        value={name}
+        onChangeText={setName}
+      />
+
+      <TextInput
+        style={styles.input}
+        placeholder="Email Address"
         autoCapitalize="none"
         keyboardType="email-address"
         value={email}
@@ -84,18 +166,29 @@ export default function Register() {
         value={password}
         onChangeText={setPassword}
       />
+
       <PasswordInput
         placeholder="Confirm Password"
         value={confirm}
         onChangeText={setConfirm}
       />
 
-      <TouchableOpacity style={styles.button} onPress={handleRegister}>
-        <Text style={styles.buttonText}>Register</Text>
+      <TouchableOpacity
+        style={styles.button}
+        onPress={handleRegister}
+        disabled={loading}
+      >
+        {loading ? (
+          <ActivityIndicator color="#ffffff" />
+        ) : (
+          <Text style={styles.buttonText}>Create Account</Text>
+        )}
       </TouchableOpacity>
 
       <TouchableOpacity onPress={() => router.push('/login')}>
-        <Text style={styles.linkText}>Already have an account? Login</Text>
+        <Text style={styles.linkText}>
+          Already have an account? Login
+        </Text>
       </TouchableOpacity>
     </View>
   );
@@ -109,17 +202,22 @@ const styles = StyleSheet.create({
     backgroundColor: '#ffffff',
   },
   title: {
-    fontSize: 26,
+    fontSize: 28,
     fontWeight: 'bold',
     color: '#6a1b9a',
-    marginBottom: 24,
+    marginBottom: 8,
     textAlign: 'center',
+  },
+  subtitle: {
+    textAlign: 'center',
+    color: '#777777',
+    marginBottom: 25,
   },
   input: {
     borderWidth: 1,
     borderColor: '#cccccc',
     borderRadius: 8,
-    padding: 12,
+    padding: 14,
     marginBottom: 14,
     fontSize: 16,
   },
@@ -134,30 +232,25 @@ const styles = StyleSheet.create({
   },
   passwordField: {
     flex: 1,
-    paddingVertical: 12,
+    paddingVertical: 14,
     fontSize: 16,
-  },
-  toggleText: {
-    color: '#6a1b9a',
-    fontWeight: 'bold',
-    marginLeft: 8,
   },
   button: {
     backgroundColor: '#6a1b9a',
-    padding: 14,
+    padding: 15,
     borderRadius: 8,
     alignItems: 'center',
     marginTop: 6,
   },
   buttonText: {
     color: '#ffffff',
-    fontSize: 16,
+    fontSize: 17,
     fontWeight: 'bold',
   },
   linkText: {
     color: '#6a1b9a',
     textAlign: 'center',
-    marginTop: 16,
+    marginTop: 18,
     fontSize: 15,
   },
 });
